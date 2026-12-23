@@ -1,56 +1,56 @@
 # C HTTP Server
 
-POSIX socket API ve pthread ile sıfırdan yazılmış küçük bir HTTP/1.1 statik dosya sunucusu (Linux).
+A small HTTP/1.1 static file server written from scratch in C using the POSIX socket API and pthreads (Linux).
 
-## Özellikler
+## Features
 
-- `GET` ile `www/` altından statik dosya sunma
-- `200`, `400`, `403`, `404`, `405` durum kodları
-- Bağlantı başına bir thread, en fazla 64 eşzamanlı istemci (semaphore)
-- Mutex korumalı `access.log`, kontrol karakteri temizleme
-- `..` içeren yolları reddetme, soket zaman aşımları
+- Serves static files from `www/` over `GET`
+- `200`, `400`, `403`, `404`, `405` status codes
+- One thread per connection, up to 64 concurrent clients (semaphore)
+- Mutex-protected `access.log` with control character sanitization
+- Rejects paths containing `..`, enforces socket timeouts
 
-## Mimari
+## Architecture
 
 ```mermaid
 flowchart TD
-    C[İstemci] -->|TCP| A[Ana thread: accept]
-    A --> S{Boş slot var mı?<br>semaphore}
-    S -->|evet| T[İstemci thread'i]
-    S -->|hayır| W[Bekle]
+    C[Client] -->|TCP| A["Main thread: accept"]
+    A --> S{"Free slot available?<br>semaphore"}
+    S -->|yes| T[Client thread]
+    S -->|no| W[Wait]
     W --> S
-    T --> P[İsteği oku ve ayrıştır]
-    P --> F[www/ dosyası veya hata yanıtı]
-    F --> L[access.log<br>mutex]
-    L --> E[Soketi kapat, slotu bırak]
+    T --> P[Read and parse request]
+    P --> F[Serve www/ file or error response]
+    F --> L["access.log<br>mutex"]
+    L --> E[Close socket, release slot]
 ```
 
-## Derleme ve çalıştırma
+## Build and Run
 
 ```bash
 make
-./server          # veya ./server 9000
+./server          # or ./server 9000
 ```
 
-Sunucu yalnızca `127.0.0.1` dinler ve proje kök dizininden çalıştırılmalıdır.
+The server listens only on `127.0.0.1` and must be run from the project root directory.
 
-## Örnekler
+## Examples
 
 ```bash
 curl -i http://127.0.0.1:8080/
-curl -i http://127.0.0.1:8080/yok
+curl -i http://127.0.0.1:8080/nonexistent
 curl -i -X POST http://127.0.0.1:8080/
 ```
 
-## Testler
+## Tests
 
 ```bash
-make test         # bash ve curl gerekir
+make test         # requires bash and curl
 ```
 
-## Bilinen sınırlamalar
+## Known Limitations
 
-- Keep-alive yok, her yanıttan sonra bağlantı kapanır.
-- URL kod çözme (`%20` gibi) yok.
-- `www/` içindeki symlink'ler dışarıyı gösterebilir.
-- Zaman aşımı her `recv` için ayrı olduğundan Slowloris tarzı istemciler slotları tutabilir.
+- No keep-alive; connections are closed after each response.
+- No URL decoding (e.g. `%20`).
+- Symlinks inside `www/` may point outside the document root.
+- Timeouts are applied per `recv` call, so Slowloris-style clients can hold slots open.

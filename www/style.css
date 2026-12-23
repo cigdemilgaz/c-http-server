@@ -1,1 +1,4 @@
-body { font-family: sans-serif; max-width: 40rem; margin: 3rem auto; }
+body { font-family: sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; }
+.lang-switch { margin-bottom: 1.5rem; display: flex; gap: 0.5rem; }
+.lang-switch button { padding: 0.35rem 0.75rem; border: 1px solid #ccc; background: #fff; border-radius: 4px; cursor: pointer; }
+.lang-switch button.active { background: #111; color: #fff; border-color: #111; }

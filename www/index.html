@@ -1,5 +1,35 @@
 <!doctype html>
-<html lang="tr">
-<head><meta charset="utf-8"><title>C HTTP Server</title><link rel="stylesheet" href="/style.css"></head>
-<body><h1>Sunucu çalışıyor</h1><p>Bu sayfa C ile yazılmış bir sunucudan geliyor.</p></body>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>C HTTP Server</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="lang-switch">
+    <button type="button" id="btn-en" class="active" onclick="setLang('en')">English</button>
+    <button type="button" id="btn-tr" onclick="setLang('tr')">Türkçe</button>
+  </div>
+  <h1 id="title">Server is running</h1>
+  <p id="desc">This page is served by an HTTP server written in C.</p>
+  <script>
+    const copy = {
+      en: {
+        title: "Server is running",
+        desc: "This page is served by an HTTP server written in C."
+      },
+      tr: {
+        title: "Sunucu çalışıyor",
+        desc: "Bu sayfa C ile yazılmış bir sunucudan geliyor."
+      }
+    };
+    function setLang(lang) {
+      document.documentElement.lang = lang;
+      document.getElementById("title").textContent = copy[lang].title;
+      document.getElementById("desc").textContent = copy[lang].desc;
+      document.getElementById("btn-en").classList.toggle("active", lang === "en");
+      document.getElementById("btn-tr").classList.toggle("active", lang === "tr");
+    }
+  </script>
+</body>
 </html>

@@ -23,14 +23,14 @@
 
 static FILE *log_file;
 static pthread_mutex_t log_lock = PTHREAD_MUTEX_INITIALIZER;
-static sem_t free_slots; /* aynı anda en fazla MAX_CLIENTS thread */
+static sem_t free_slots; /* at most MAX_CLIENTS concurrent threads */
 
 struct client {
     int fd;
     char ip[INET_ADDRSTRLEN];
 };
 
-/* send() verinin tamamını tek seferde göndermeyebilir */
+/* send() may not transmit all bytes in a single call */
 static int send_all(int fd, const char *buf, size_t len)
 {
     while (len > 0) {
@@ -82,7 +82,7 @@ static const char *mime_type(const char *path)
     return "application/octet-stream";
 }
 
-/* Başlıkların sonu (boş satır) gelene kadar oku: TCP parça parça getirebilir */
+/* Read until end of headers (empty line): TCP may deliver data in chunks */
 static int read_request(int fd, char *buf, size_t cap)
 {
     size_t used = 0;
@@ -100,7 +100,7 @@ static int read_request(int fd, char *buf, size_t cap)
     return -1;
 }
 
-/* İstemciden gelen metni temizle: kontrol karakterleri logu bozmasın */
+/* Sanitize client-provided text so control characters cannot corrupt the log */
 static void sanitize(char *s)
 {
     for (; *s; s++)
@@ -112,7 +112,7 @@ static void log_request(const char *ip, const char *method,
                         const char *target, int status)
 {
     char when[32];
-    pthread_mutex_lock(&log_lock); /* satırlar zaman sırasında yazılsın */
+    pthread_mutex_lock(&log_lock); /* keep log lines ordered by timestamp */
     time_t now = time(NULL);
     struct tm tm;
     localtime_r(&now, &tm);
@@ -122,7 +122,7 @@ static void log_request(const char *ip, const char *method,
     pthread_mutex_unlock(&log_lock);
 }
 
-/* Yanıtlanan durum kodunu döndürür; method ve target log için doldurulur */
+/* Returns the HTTP status code sent; populates method and target for logging */
 static int handle_client(int fd, char method[16], char target[1024])
 {
     char req[REQ_MAX], version[16], path[1100];
@@ -134,7 +134,7 @@ static int handle_client(int fd, char method[16], char target[1024])
         strcpy(target, "-");
         return send_error(fd, "400 Bad Request");
     }
-    target[strcspn(target, "?")] = '\0';      /* query string'i at */
+    target[strcspn(target, "?")] = '\0';      /* strip query string */
     if (strcmp(method, "GET") != 0) {
         return send_error(fd, "405 Method Not Allowed");
     }
@@ -191,13 +191,13 @@ int main(int argc, char **argv)
         char *end;
         long p = strtol(argv[1], &end, 10);
         if (*end != '\0' || p < 1 || p > 65535) {
-            fprintf(stderr, "Kullanım: %s [port]\n", argv[0]);
+            fprintf(stderr, "Usage: %s [port]\n", argv[0]);
             return 1;
         }
         port = (int)p;
     }
 
-    signal(SIGPIPE, SIG_IGN); /* istemci erken kapatırsa süreç ölmesin */
+    signal(SIGPIPE, SIG_IGN); /* prevent process termination if client disconnects early */
 
     int server = socket(AF_INET, SOCK_STREAM, 0);
     if (server < 0) {
@@ -210,7 +210,7 @@ int main(int argc, char **argv)
     struct sockaddr_in addr = {0};
     addr.sin_family = AF_INET;
     addr.sin_port = htons((uint16_t)port);
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK); /* sadece bu bilgisayar */
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK); /* localhost only */
 
     if (bind(server, (struct sockaddr *)&addr, sizeof addr) < 0 ||
         listen(server, 16) < 0) {
@@ -225,7 +225,7 @@ int main(int argc, char **argv)
         return 1;
     }
     sem_init(&free_slots, 0, MAX_CLIENTS);
-    printf("http://127.0.0.1:%d dinleniyor (Ctrl+C ile durdur)\n", port);
+    printf("Listening on http://127.0.0.1:%d (press Ctrl+C to stop)\n", port);
     fflush(stdout);
 
     for (;;) {
@@ -237,7 +237,7 @@ int main(int argc, char **argv)
                 perror("accept");
             continue;
         }
-        /* Sessiz kalan istemci sunucuyu sonsuza dek kilitlemesin */
+        /* Prevent silent clients from blocking the server indefinitely */
         struct timeval tv = {5, 0};
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
         setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
@@ -260,6 +260,6 @@ int main(int argc, char **argv)
             sem_post(&free_slots);
             continue;
         }
-        pthread_detach(tid); /* join yok: kaynaklar thread bitince bırakılır */
+        pthread_detach(tid); /* no join: resources are freed when the thread exits */
     }
 }
