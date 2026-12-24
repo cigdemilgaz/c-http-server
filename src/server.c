@@ -95,8 +95,16 @@ static int read_request(int fd, char *buf, size_t cap)
         clock_gettime(CLOCK_MONOTONIC, &now);
         double elapsed = (double)(now.tv_sec - start.tv_sec) +
                          (double)(now.tv_nsec - start.tv_nsec) / 1e9;
-        if (elapsed >= 5.0)
+        double remaining = 5.0 - elapsed;
+        if (remaining <= 0.0)
             return -1;
+
+        struct timeval tv;
+        tv.tv_sec = (time_t)remaining;
+        tv.tv_usec = (suseconds_t)((remaining - (double)tv.tv_sec) * 1e6);
+        if (tv.tv_sec == 0 && tv.tv_usec == 0)
+            tv.tv_usec = 1;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
 
         ssize_t n = recv(fd, buf + used, cap - 1 - used, 0);
         if (n < 0 && errno == EINTR)
@@ -111,7 +119,7 @@ static int read_request(int fd, char *buf, size_t cap)
     return -1;
 }
 
-/* Validate HTTP/1.0 or HTTP/1.1 request headers; require Host for HTTP/1.1 */
+/* Validate HTTP/1.0 or HTTP/1.1 request headers; require a single Host for HTTP/1.1 */
 static int validate_headers(const char *req, int is_http11)
 {
     const char *line = strstr(req, "\r\n");
@@ -139,6 +147,8 @@ static int validate_headers(const char *req, int is_http11)
         }
         if ((size_t)(colon - line) == 4 &&
             strncasecmp(line, "Host", 4) == 0) {
+            if (has_host)
+                return -1; /* duplicate Host header */
             const char *val = colon + 1;
             while (val < eol && (*val == ' ' || *val == '\t'))
                 val++;
@@ -234,15 +244,45 @@ static int handle_client(int fd, char method[16], char target[1024])
         return send_error(fd, "403 Forbidden");
     }
 
-    int file = open(file_real, O_RDONLY);
+    int file = open(file_real, O_RDONLY | O_NOFOLLOW);
     struct stat st;
-    if (file < 0 || fstat(file, &st) < 0 || !S_ISREG(st.st_mode)) {
-        if (file >= 0)
-            close(file);
+    if (file < 0) {
+        if (errno == ELOOP || errno == EACCES)
+            return send_error(fd, "403 Forbidden");
+        return send_error(fd, "404 Not Found");
+    }
+    if (fstat(file, &st) < 0 || !S_ISREG(st.st_mode)) {
+        close(file);
         return send_error(fd, "404 Not Found");
     }
 
-    int read_failed = 0;
+    /* Buffer small files before sending 200 OK so read errors return 500 cleanly */
+    if (st.st_size <= 262144) {
+        size_t size = (size_t)st.st_size;
+        char *buf = size > 0 ? malloc(size) : NULL;
+        if (size > 0 && !buf) {
+            close(file);
+            return send_error(fd, "500 Internal Server Error");
+        }
+        size_t total = 0;
+        while (total < size) {
+            ssize_t n = read(file, buf + total, size - total);
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n <= 0) {
+                free(buf);
+                close(file);
+                return send_error(fd, "500 Internal Server Error");
+            }
+            total += (size_t)n;
+        }
+        close(file);
+        if (send_header(fd, "200 OK", mime_type(file_real), (long long)size) == 0 && size > 0)
+            send_all(fd, buf, size);
+        free(buf);
+        return 200;
+    }
+
     if (send_header(fd, "200 OK", mime_type(file_real), (long long)st.st_size) == 0) {
         char chunk[4096];
         ssize_t n;
@@ -250,7 +290,6 @@ static int handle_client(int fd, char method[16], char target[1024])
             if (n < 0) {
                 if (errno == EINTR)
                     continue;
-                read_failed = 1;
                 break;
             }
             if (send_all(fd, chunk, (size_t)n) < 0)
@@ -258,7 +297,7 @@ static int handle_client(int fd, char method[16], char target[1024])
         }
     }
     close(file);
-    return read_failed ? 500 : 200;
+    return 200;
 }
 
 static void *client_thread(void *arg)

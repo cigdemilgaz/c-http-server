@@ -1,5 +1,7 @@
 # C HTTP Server
 
+[![CI](https://github.com/cigdemilgaz/c-http-server/actions/workflows/ci.yml/badge.svg)](https://github.com/cigdemilgaz/c-http-server/actions/workflows/ci.yml)
+
 A small HTTP/1.1 static file server written from scratch in C using the POSIX socket API and pthreads (Linux).
 
 ## Features
@@ -47,6 +49,13 @@ curl -i -X POST http://127.0.0.1:8080/
 ```bash
 make test         # requires bash and curl
 ```
+
+The integration suite (`tests/test.sh`) runs on every push/PR via GitHub Actions and verifies:
+- Static file serving (`200`) and query string handling
+- Error responses (`400`, `403`, `404`, `405`)
+- HTTP parser edge cases (missing/duplicate `Host`, invalid HTTP version, malformed headers, extra request-line tokens)
+- Path traversal and symlink escape protection (`403`)
+- Large file transfers (128 KB), silent client isolation, and 100 concurrent requests (20 parallel)
 
 ## Known Limitations
 

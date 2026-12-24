@@ -37,6 +37,25 @@ check "POST"            405 -X POST "$URL/"
 check "malformed req"   400 --request-target malformed "$URL/"
 check "missing Host"    400 -H "Host:" "$URL/"
 
+check_raw() { # name, expected status code, raw HTTP request
+    local name=$1 want=$2 raw=$3 got
+    exec 4<>"/dev/tcp/127.0.0.1/$PORT"
+    printf '%b' "$raw" >&4
+    got=$(head -n 1 <&4 | awk '{print $2}')
+    exec 4>&-
+    if [ "$got" = "$want" ]; then
+        echo "OK   $name ($got)"
+    else
+        echo "FAIL $name: expected $want, got $got"
+        fail=1
+    fi
+}
+
+check_raw "invalid HTTP version" 400 "GET / HTTP/1.9\r\nHost: localhost\r\n\r\n"
+check_raw "malformed header"     400 "GET / HTTP/1.1\r\nHost: localhost\r\nBadHeader\r\n\r\n"
+check_raw "extra request token"  400 "GET / HTTP/1.1 EXTRA\r\nHost: localhost\r\n\r\n"
+check_raw "duplicate Host"       400 "GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n"
+
 # Symlink escaping document root must be rejected with 403
 ln -s ../Makefile www/escape_link
 check "symlink escape"  403 "$URL/escape_link"
