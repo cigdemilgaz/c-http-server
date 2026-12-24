@@ -52,5 +52,5 @@ make test         # requires bash and curl
 
 - No keep-alive; connections are closed after each response.
 - No URL decoding (e.g. `%20`).
-- Symlinks inside `www/` may point outside the document root.
-- Timeouts are applied per `recv` call, so Slowloris-style clients can hold slots open.
+- Symlinks inside `www/` are resolved with `realpath()` and rejected with `403` if they point outside `www/`.
+- Requests have a 5-second total header read deadline to mitigate Slowloris-style clients.

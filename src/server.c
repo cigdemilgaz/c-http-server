@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -9,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -82,11 +84,20 @@ static const char *mime_type(const char *path)
     return "application/octet-stream";
 }
 
-/* Read until end of headers (empty line): TCP may deliver data in chunks */
+/* Read until end of headers (empty line) within a total 5s deadline (Slowloris protection) */
 static int read_request(int fd, char *buf, size_t cap)
 {
+    struct timespec start, now;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+
     size_t used = 0;
     while (used < cap - 1) {
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        double elapsed = (double)(now.tv_sec - start.tv_sec) +
+                         (double)(now.tv_nsec - start.tv_nsec) / 1e9;
+        if (elapsed >= 5.0)
+            return -1;
+
         ssize_t n = recv(fd, buf + used, cap - 1 - used, 0);
         if (n < 0 && errno == EINTR)
             continue;
@@ -96,6 +107,45 @@ static int read_request(int fd, char *buf, size_t cap)
         buf[used] = '\0';
         if (strstr(buf, "\r\n\r\n"))
             return 0;
+    }
+    return -1;
+}
+
+/* Validate HTTP/1.0 or HTTP/1.1 request headers; require Host for HTTP/1.1 */
+static int validate_headers(const char *req, int is_http11)
+{
+    const char *line = strstr(req, "\r\n");
+    if (!line)
+        return -1;
+    line += 2; /* skip request line */
+
+    int has_host = 0;
+    while (*line != '\0') {
+        if (line[0] == '\r' && line[1] == '\n')
+            return (!is_http11 || has_host) ? 0 : -1;
+
+        const char *eol = strstr(line, "\r\n");
+        if (!eol)
+            return -1;
+
+        const char *colon = memchr(line, ':', (size_t)(eol - line));
+        if (!colon || colon == line)
+            return -1;
+
+        for (const char *p = line; p < colon; p++) {
+            unsigned char ch = (unsigned char)*p;
+            if (ch <= 0x20 || ch >= 0x7f)
+                return -1;
+        }
+        if ((size_t)(colon - line) == 4 &&
+            strncasecmp(line, "Host", 4) == 0) {
+            const char *val = colon + 1;
+            while (val < eol && (*val == ' ' || *val == '\t'))
+                val++;
+            if (val < eol)
+                has_host = 1;
+        }
+        line = eol + 2;
     }
     return -1;
 }
@@ -125,11 +175,35 @@ static void log_request(const char *ip, const char *method,
 /* Returns the HTTP status code sent; populates method and target for logging */
 static int handle_client(int fd, char method[16], char target[1024])
 {
-    char req[REQ_MAX], version[16], path[1100];
+    char req[REQ_MAX], version[16], extra[4], path[1100];
 
-    if (read_request(fd, req, sizeof req) < 0 ||
-        sscanf(req, "%15s %1023s %15s", method, target, version) != 3 ||
-        target[0] != '/' || strncmp(version, "HTTP/1.", 7) != 0) {
+    if (read_request(fd, req, sizeof req) < 0) {
+        strcpy(method, "-");
+        strcpy(target, "-");
+        return send_error(fd, "400 Bad Request");
+    }
+
+    const char *req_end = strstr(req, "\r\n");
+    if (!req_end) {
+        strcpy(method, "-");
+        strcpy(target, "-");
+        return send_error(fd, "400 Bad Request");
+    }
+
+    size_t rline_len = (size_t)(req_end - req);
+    char rline[1100];
+    if (rline_len >= sizeof rline) {
+        strcpy(method, "-");
+        strcpy(target, "-");
+        return send_error(fd, "400 Bad Request");
+    }
+    memcpy(rline, req, rline_len);
+    rline[rline_len] = '\0';
+
+    if (sscanf(rline, "%15s %1023s %15s %3s", method, target, version, extra) != 3 ||
+        target[0] != '/' ||
+        (strcmp(version, "HTTP/1.1") != 0 && strcmp(version, "HTTP/1.0") != 0) ||
+        validate_headers(req, strcmp(version, "HTTP/1.1") == 0) < 0) {
         strcpy(method, "-");
         strcpy(target, "-");
         return send_error(fd, "400 Bad Request");
@@ -146,7 +220,21 @@ static int handle_client(int fd, char method[16], char target[1024])
     snprintf(path, sizeof path, "%s%s%s", DOC_ROOT, target,
              target[strlen(target) - 1] == '/' ? "index.html" : "");
 
-    int file = open(path, O_RDONLY | O_NONBLOCK);
+    char root_real[4096], file_real[4096];
+    if (!realpath(DOC_ROOT, root_real))
+        return send_error(fd, "500 Internal Server Error");
+    if (!realpath(path, file_real)) {
+        if (errno == EACCES)
+            return send_error(fd, "403 Forbidden");
+        return send_error(fd, "404 Not Found");
+    }
+    size_t root_len = strlen(root_real);
+    if (strncmp(file_real, root_real, root_len) != 0 ||
+        (file_real[root_len] != '/' && file_real[root_len] != '\0')) {
+        return send_error(fd, "403 Forbidden");
+    }
+
+    int file = open(file_real, O_RDONLY);
     struct stat st;
     if (file < 0 || fstat(file, &st) < 0 || !S_ISREG(st.st_mode)) {
         if (file >= 0)
@@ -154,18 +242,23 @@ static int handle_client(int fd, char method[16], char target[1024])
         return send_error(fd, "404 Not Found");
     }
 
-    if (send_header(fd, "200 OK", mime_type(path), (long long)st.st_size) == 0) {
+    int read_failed = 0;
+    if (send_header(fd, "200 OK", mime_type(file_real), (long long)st.st_size) == 0) {
         char chunk[4096];
         ssize_t n;
         while ((n = read(file, chunk, sizeof chunk)) != 0) {
-            if (n < 0 && errno == EINTR)
-                continue;
-            if (n < 0 || send_all(fd, chunk, (size_t)n) < 0)
+            if (n < 0) {
+                if (errno == EINTR)
+                    continue;
+                read_failed = 1;
+                break;
+            }
+            if (send_all(fd, chunk, (size_t)n) < 0)
                 break;
         }
     }
     close(file);
-    return 200;
+    return read_failed ? 500 : 200;
 }
 
 static void *client_thread(void *arg)

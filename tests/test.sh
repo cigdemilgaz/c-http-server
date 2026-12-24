@@ -5,9 +5,14 @@ PORT=${PORT:-8099}
 URL="http://127.0.0.1:$PORT"
 fail=0
 
+cleanup() {
+    kill "$PID" 2>/dev/null || true
+    rm -f www/escape_link www/large_test.bin
+}
+trap cleanup EXIT
+
 ./server "$PORT" >/dev/null &
 PID=$!
-trap 'kill "$PID" 2>/dev/null' EXIT
 sleep 0.5
 kill -0 "$PID" 2>/dev/null || { echo "Server failed to start (port $PORT may be in use)"; exit 1; }
 
@@ -30,6 +35,21 @@ check "missing file"    404 "$URL/nonexistent"
 check "path traversal"  403 --path-as-is "$URL/../Makefile"
 check "POST"            405 -X POST "$URL/"
 check "malformed req"   400 --request-target malformed "$URL/"
+check "missing Host"    400 -H "Host:" "$URL/"
+
+# Symlink escaping document root must be rejected with 403
+ln -s ../Makefile www/escape_link
+check "symlink escape"  403 "$URL/escape_link"
+
+# Large file transfer (> 64KB)
+dd if=/dev/zero of=www/large_test.bin bs=1024 count=128 status=none
+got_bytes=$(curl -m 5 -s "$URL/large_test.bin" | wc -c)
+if [ "$got_bytes" -eq 131072 ]; then
+    echo "OK   large file (131072 bytes)"
+else
+    echo "FAIL large file: expected 131072 bytes, got $got_bytes"
+    fail=1
+fi
 
 # A silent connection must not block other clients
 exec 3<>"/dev/tcp/127.0.0.1/$PORT"
