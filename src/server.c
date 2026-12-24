@@ -60,6 +60,17 @@ static int send_header(int fd, const char *status, const char *type, long long l
 static int send_error(int fd, const char *status)
 {
     size_t len = strlen(status);
+    if (strncmp(status, "405 ", 4) == 0) {
+        char h[512];
+        int n = snprintf(h, sizeof h,
+                         "HTTP/1.1 %s\r\nAllow: GET\r\n"
+                         "Content-Type: text/plain; charset=utf-8\r\n"
+                         "Content-Length: %zu\r\nConnection: close\r\n\r\n",
+                         status, len);
+        if (send_all(fd, h, (size_t)n) == 0)
+            send_all(fd, status, len);
+        return atoi(status);
+    }
     if (send_header(fd, status, "text/plain; charset=utf-8", (long long)len) == 0)
         send_all(fd, status, len);
     return atoi(status);
@@ -234,7 +245,7 @@ static int open_safe(const char *rel, int *err_status)
                 *err_status = 403;
                 return -1;
             }
-            int file = openat(dir_fd, p, O_RDONLY | O_NOFOLLOW);
+            int file = openat(dir_fd, p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
             close(dir_fd);
             if (file < 0) {
                 *err_status = (errno == ELOOP || errno == EACCES) ? 403 : 404;

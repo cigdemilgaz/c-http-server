@@ -7,10 +7,11 @@ A small HTTP/1.1 static file server written from scratch in C using the POSIX so
 ## Features
 
 - Serves static files from `www/` over `GET`
-- `200`, `400`, `403`, `404`, `405` status codes
+- `200`, `400`, `403`, `404`, `405`, `500` status codes (with `Allow: GET` on `405`)
 - One thread per connection, up to 64 concurrent clients (semaphore)
 - Mutex-protected `access.log` with control character sanitization
-- Rejects paths containing `..`, enforces socket timeouts
+- Rejects `..` path traversal and symlinks (`openat(..., O_NOFOLLOW)`) with `403`
+- 5-second total header read deadline to mitigate Slowloris-style clients
 
 ## Architecture
 
@@ -61,5 +62,4 @@ The integration suite (`tests/test.sh`) runs on every push/PR via GitHub Actions
 
 - No keep-alive; connections are closed after each response.
 - No URL decoding (e.g. `%20`).
-- Symlinks inside `www/` (both intermediate directories and target files) are rejected with `403` via component-wise `openat(..., O_NOFOLLOW)`.
-- Requests have a 5-second total header read deadline to mitigate Slowloris-style clients.
+- A client that reads the response very slowly can hold a slot for a long time, as the send timeout applies per `send` call.
