@@ -7,6 +7,7 @@ fail=0
 
 cleanup() {
     kill "$PID" 2>/dev/null || true
+    wait "$PID" 2>/dev/null || true
     rm -f www/escape_link www/large_test.bin
 }
 trap cleanup EXIT

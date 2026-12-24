@@ -37,11 +37,10 @@ static int send_all(int fd, const char *buf, size_t len)
 {
     while (len > 0) {
         ssize_t n = send(fd, buf, len, 0);
-        if (n < 0) {
-            if (errno == EINTR)
-                continue;
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
             return -1;
-        }
         buf += n;
         len -= (size_t)n;
     }
@@ -182,10 +181,66 @@ static void log_request(const char *ip, const char *method,
     pthread_mutex_unlock(&log_lock);
 }
 
+/* Open a relative path under DOC_ROOT component-by-component without following symlinks */
+static int open_safe(const char *rel, int *err_status)
+{
+    int dir_fd = open(DOC_ROOT, O_RDONLY | O_DIRECTORY);
+    if (dir_fd < 0) {
+        *err_status = 500;
+        return -1;
+    }
+
+    char copy[1100];
+    snprintf(copy, sizeof copy, "%s", rel);
+
+    char *p = copy;
+    while (*p == '/')
+        p++;
+
+    while (*p != '\0') {
+        char *slash = strchr(p, '/');
+        if (slash) {
+            *slash = '\0';
+            if (strcmp(p, ".") == 0 || strcmp(p, "..") == 0 || *p == '\0') {
+                close(dir_fd);
+                *err_status = 403;
+                return -1;
+            }
+            int next = openat(dir_fd, p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+            close(dir_fd);
+            if (next < 0) {
+                *err_status = (errno == ELOOP || errno == EACCES) ? 403 : 404;
+                return -1;
+            }
+            dir_fd = next;
+            p = slash + 1;
+            while (*p == '/')
+                p++;
+        } else {
+            if (strcmp(p, ".") == 0 || strcmp(p, "..") == 0) {
+                close(dir_fd);
+                *err_status = 403;
+                return -1;
+            }
+            int file = openat(dir_fd, p, O_RDONLY | O_NOFOLLOW);
+            close(dir_fd);
+            if (file < 0) {
+                *err_status = (errno == ELOOP || errno == EACCES) ? 403 : 404;
+                return -1;
+            }
+            return file;
+        }
+    }
+
+    close(dir_fd);
+    *err_status = 404;
+    return -1;
+}
+
 /* Returns the HTTP status code sent; populates method and target for logging */
 static int handle_client(int fd, char method[16], char target[1024])
 {
-    char req[REQ_MAX], version[16], extra[4], path[1100];
+    char req[REQ_MAX], version[16], extra[4], rel[1100];
 
     if (read_request(fd, req, sizeof req) < 0) {
         strcpy(method, "-");
@@ -227,30 +282,20 @@ static int handle_client(int fd, char method[16], char target[1024])
         return send_error(fd, "403 Forbidden");
     }
 
-    snprintf(path, sizeof path, "%s%s%s", DOC_ROOT, target,
+    snprintf(rel, sizeof rel, "%s%s", target + 1,
              target[strlen(target) - 1] == '/' ? "index.html" : "");
 
-    char root_real[4096], file_real[4096];
-    if (!realpath(DOC_ROOT, root_real))
-        return send_error(fd, "500 Internal Server Error");
-    if (!realpath(path, file_real)) {
-        if (errno == EACCES)
+    int err_status = 404;
+    int file = open_safe(rel, &err_status);
+    if (file < 0) {
+        if (err_status == 500)
+            return send_error(fd, "500 Internal Server Error");
+        if (err_status == 403)
             return send_error(fd, "403 Forbidden");
         return send_error(fd, "404 Not Found");
-    }
-    size_t root_len = strlen(root_real);
-    if (strncmp(file_real, root_real, root_len) != 0 ||
-        (file_real[root_len] != '/' && file_real[root_len] != '\0')) {
-        return send_error(fd, "403 Forbidden");
     }
 
-    int file = open(file_real, O_RDONLY | O_NOFOLLOW);
     struct stat st;
-    if (file < 0) {
-        if (errno == ELOOP || errno == EACCES)
-            return send_error(fd, "403 Forbidden");
-        return send_error(fd, "404 Not Found");
-    }
     if (fstat(file, &st) < 0 || !S_ISREG(st.st_mode)) {
         close(file);
         return send_error(fd, "404 Not Found");
@@ -277,19 +322,21 @@ static int handle_client(int fd, char method[16], char target[1024])
             total += (size_t)n;
         }
         close(file);
-        if (send_header(fd, "200 OK", mime_type(file_real), (long long)size) == 0 && size > 0)
+        if (send_header(fd, "200 OK", mime_type(rel), (long long)size) == 0 && size > 0)
             send_all(fd, buf, size);
         free(buf);
         return 200;
     }
 
-    if (send_header(fd, "200 OK", mime_type(file_real), (long long)st.st_size) == 0) {
+    int read_failed = 0;
+    if (send_header(fd, "200 OK", mime_type(rel), (long long)st.st_size) == 0) {
         char chunk[4096];
         ssize_t n;
         while ((n = read(file, chunk, sizeof chunk)) != 0) {
             if (n < 0) {
                 if (errno == EINTR)
                     continue;
+                read_failed = 1;
                 break;
             }
             if (send_all(fd, chunk, (size_t)n) < 0)
@@ -297,7 +344,7 @@ static int handle_client(int fd, char method[16], char target[1024])
         }
     }
     close(file);
-    return 200;
+    return read_failed ? 500 : 200;
 }
 
 static void *client_thread(void *arg)
