@@ -207,11 +207,23 @@ static int open_safe(const char *rel, int *err_status)
                 return -1;
             }
             int next = openat(dir_fd, p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
-            close(dir_fd);
             if (next < 0) {
-                *err_status = (errno == ELOOP || errno == EACCES) ? 403 : 404;
+                if (errno == ELOOP || errno == EACCES) {
+                    *err_status = 403;
+                } else if (errno == ENOTDIR) {
+                    struct stat lst;
+                    if (fstatat(dir_fd, p, &lst, AT_SYMLINK_NOFOLLOW) == 0 &&
+                        S_ISLNK(lst.st_mode))
+                        *err_status = 403;
+                    else
+                        *err_status = 404;
+                } else {
+                    *err_status = 404;
+                }
+                close(dir_fd);
                 return -1;
             }
+            close(dir_fd);
             dir_fd = next;
             p = slash + 1;
             while (*p == '/')
@@ -328,7 +340,6 @@ static int handle_client(int fd, char method[16], char target[1024])
         return 200;
     }
 
-    int read_failed = 0;
     if (send_header(fd, "200 OK", mime_type(rel), (long long)st.st_size) == 0) {
         char chunk[4096];
         ssize_t n;
@@ -336,7 +347,6 @@ static int handle_client(int fd, char method[16], char target[1024])
             if (n < 0) {
                 if (errno == EINTR)
                     continue;
-                read_failed = 1;
                 break;
             }
             if (send_all(fd, chunk, (size_t)n) < 0)
@@ -344,7 +354,7 @@ static int handle_client(int fd, char method[16], char target[1024])
         }
     }
     close(file);
-    return read_failed ? 500 : 200;
+    return 200;
 }
 
 static void *client_thread(void *arg)

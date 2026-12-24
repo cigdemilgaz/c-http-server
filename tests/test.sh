@@ -8,7 +8,7 @@ fail=0
 cleanup() {
     kill "$PID" 2>/dev/null || true
     wait "$PID" 2>/dev/null || true
-    rm -f www/escape_link www/large_test.bin
+    rm -f www/escape_link www/escape_dir www/large_test.bin
 }
 trap cleanup EXIT
 
@@ -60,6 +60,10 @@ check_raw "duplicate Host"       400 "GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r
 # Symlink escaping document root must be rejected with 403
 ln -s ../Makefile www/escape_link
 check "symlink escape"  403 "$URL/escape_link"
+
+# Intermediate directory symlink must also be rejected with 403
+ln -s .. www/escape_dir
+check "symlink dir"     403 "$URL/escape_dir/Makefile"
 
 # Large file transfer (> 64KB)
 dd if=/dev/zero of=www/large_test.bin bs=1024 count=128 status=none

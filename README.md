@@ -61,5 +61,5 @@ The integration suite (`tests/test.sh`) runs on every push/PR via GitHub Actions
 
 - No keep-alive; connections are closed after each response.
 - No URL decoding (e.g. `%20`).
-- Symlinks inside `www/` are resolved with `realpath()` and rejected with `403` if they point outside `www/`.
+- Symlinks inside `www/` (both intermediate directories and target files) are rejected with `403` via component-wise `openat(..., O_NOFOLLOW)`.
 - Requests have a 5-second total header read deadline to mitigate Slowloris-style clients.
